@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Scanner</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-title" content="Cards">
+<style>
+:root{color-scheme:light dark;--bg:#eef2f6;--ink:#14233b;--card:#fff;--accent:#1f5fbf}
+@media(prefers-color-scheme:dark){:root{--bg:#101a2b;--ink:#e8eef8;--card:#1b2840;--accent:#7fb0ff}}
+body{margin:0 auto;max-width:36rem;padding:1.25rem;background:var(--bg);color:var(--ink);font:1rem/1.5 -apple-system,system-ui,sans-serif}
+h1{font-size:1.4rem}
+#fields label{display:block;border:0;aspect-ratio:auto;color:inherit;margin:.6rem 0}#fields input{position:static;opacity:1;display:block;box-sizing:border-box;width:100%;font:inherit;padding:.5rem}button{font:inherit;font-weight:600;padding:.75rem;width:100%;margin:.5rem 0 1rem;background:var(--accent);color:var(--bg);border:0;border-radius:8px}label{display:block;border:2px dashed var(--accent);border-radius:12px;aspect-ratio:1.75;display:grid;place-items:center;text-align:center;font-weight:600;color:var(--accent);position:relative}
+input{position:absolute;inset:0;opacity:0}
+label:focus-within{outline:3px solid var(--accent)}
+pre{background:var(--card);border-radius:8px;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<h1>Card Scanner</h1>
+<p id="offline">Preparing offline use. Stay online.</p>
+<label><span>Take or choose a card photo</span><input id="file" type="file" accept="image/*"></label>
+<p id="status" role="status">Fill the frame with the card and keep it straight.</p>
+<form id="form" hidden>
+<div id="fields"></div>
+<button>Save contact (.vcf)</button>
+</form>
+<p><small><a href="https://icons8.com" target="_blank" rel="noopener">Icon by Icons8</a></small></p>
+<details><summary>Text read from the card</summary><pre id="out"></pre></details>
+
+<script src="tesseract.min.js"></script>
+<script src="libphonenumber-max.js"></script>
+<script src="parser.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+let workerPromise;
+
+async function makeWorker() {
+  const base = new URL('.', location.href).href;
+  const worker = await Tesseract.createWorker('eng', 1, {
+    workerPath: base + 'worker.min.js', workerBlobURL: false,
+    corePath: base.slice(0, -1), langPath: base.slice(0, -1),
+    gzip: false, cacheMethod: 'none'
+  });
+  return {worker};
+}
+
+function scaled(img) {
+  const s = Math.min(2400 / Math.max(img.naturalWidth, img.naturalHeight), 3);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.floor(img.naturalWidth * s));
+  c.height = Math.max(1, Math.floor(img.naturalHeight * s));
+  const g = c.getContext('2d', {willReadFrequently: true});
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Same as preprocess(): grayscale, then contrast
+function preprocess(img) {
+  const c = scaled(img), g = c.getContext('2d');
+  const d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const v = 1.5 * (0.213 * p[i] + 0.715 * p[i+1] + 0.072 * p[i+2]) - 64;
+    p[i] = p[i+1] = p[i+2] = v; // the array clamps to 0..255
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+
+// Same as cleanForOcr(): darkest channel divided by local paper brightness
+function cleanForOcr(img) {
+  const c = scaled(img), g = c.getContext('2d');
+  const w = c.width, h = c.height;
+  const d = g.getImageData(0, 0, w, h), p = d.data;
+  const gray = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) gray[i] = Math.min(p[i*4], p[i*4+1], p[i*4+2]);
+  const b = 16, gw = Math.ceil(w / b), gh = Math.ceil(h / b);
+  const cell = new Uint8Array(gw * gh);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const k = Math.floor(y / b) * gw + Math.floor(x / b);
+    if (gray[y*w+x] > cell[k]) cell[k] = gray[y*w+x];
+  }
+  const clamp = (v, max) => Math.min(Math.max(v, 0), max);
+  const around = (src, r, fn) => Array.from({length: gw * gh}, (_, k) => {
+    const gx = k % gw, gy = Math.floor(k / gw), vals = [];
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++)
+      vals.push(src[clamp(gy+dy, gh-1) * gw + clamp(gx+dx, gw-1)]);
+    return fn(vals);
+  });
+  const wide = around(cell, 2, v => Math.max(...v));
+  const bg = around(wide, 1, v => Math.max(1, Math.floor(v.reduce((a, n) => a + n, 0) / 9)));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y*w+x;
+    const v = Math.min(255, Math.floor(gray[i] * 255 / bg[Math.floor(y/b) * gw + Math.floor(x/b)]));
+    p[i*4] = p[i*4+1] = p[i*4+2] = v;
+    p[i*4+3] = 255;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+
+// Same as linesFromHocr(): split a line where there is a column gap
+function linesFromHocr(hocr) {
+  const doc = new DOMParser().parseFromString(hocr, 'text/html');
+  const out = [];
+  doc.querySelectorAll('.ocr_line,.ocr_header,.ocr_caption,.ocr_textfloat').forEach(line => {
+    const words = [...line.querySelectorAll('.ocrx_word')].map(el => {
+      const [l, t, r, btm] = el.title.match(/bbox (\d+) (\d+) (\d+) (\d+)/).slice(1).map(Number);
+      return {l, r, h: btm - t, text: el.textContent.trim()};
+    }).filter(wd => wd.text);
+    if (!words.length) return;
+    const lineHeight = Math.max(1, words.map(wd => wd.h).sort((a, b) => a - b)[Math.floor(words.length / 2)]);
+    let seg = '', prev = 0;
+    for (const wd of words) {
+      if (seg && wd.l - prev > lineHeight * 1.5) { out.push(seg); seg = ''; }
+      seg += (seg ? ' ' : '') + wd.text;
+      prev = wd.r;
+    }
+    out.push(seg);
+  });
+  return out.join('\n');
+}
+
+function quality(t) {
+  const email = emailRe.test(t) ? 50 : 0;
+  const digits = Math.min((t.match(/\d/g) || []).length, 30);
+  const lines = Math.min(t.split('\n').filter(l => (l.match(/\p{L}/gu) || []).length >= 3).length, 15);
+  return email + digits + lines;
+}
+
+async function read(worker, canvas, mode) {
+  await worker.setParameters({tessedit_pageseg_mode: mode});
+  const {data} = await worker.recognize(canvas);
+  return linesFromHocr(data.hocr || '') || data.text || '';
+}
+
+const labels = {name:'Name', title:'Job title', company:'Company', phone:'Mobile', phone2:'Other phone', landline:'Landline', fax:'Fax', email:'Email', website:'Website'};
+for (const [key, label] of Object.entries(labels)) {
+  $('fields').insertAdjacentHTML('beforeend', `<label>${label}<input name="${key}"></label>`);
+}
+
+function showCard(best, texts) {
+  const card = CardParser.parse(best);
+  card.name = CardParser.fixName(card, texts);
+  for (const key in labels) $('form').elements.namedItem(key).value = card[key];
+  $('form').hidden = false;
+}
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const c = Object.fromEntries(new FormData(e.target));
+  const x = v => v.replace(/[\\;,]/g, '\\$&');
+  const words = c.name.trim().split(/\s+/);
+  const family = words.length > 1 ? words.pop() : '';
+  const rows = ['BEGIN:VCARD', 'VERSION:3.0', `N:${x(family)};${x(words.join(' '))};;;`, `FN:${x(c.name || c.company)}`];
+  const add = (prop, v) => { if (v) rows.push(`${prop}:${x(v)}`); };
+  add('TITLE', c.title); add('ORG', c.company);
+  if (c.phone) rows.push('TEL;TYPE=CELL:' + c.phone);
+  if (c.phone2) rows.push('TEL;TYPE=VOICE:' + c.phone2);
+  if (c.landline) rows.push('TEL;TYPE=WORK:' + c.landline);
+  if (c.fax) rows.push('TEL;TYPE=FAX:' + c.fax);
+  add('EMAIL', c.email); add('URL', c.website);
+  rows.push('END:VCARD');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([rows.join('\r\n')], {type: 'text/vcard'}));
+  a.download = (c.name || 'contact') + '.vcf';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+});
+
+$('file').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  e.target.disabled = true;
+  $('out').textContent = '';
+  $('form').hidden = true;
+  const url = URL.createObjectURL(file);
+  try {
+    const start = Date.now();
+    $('status').textContent = 'Loading OCR…';
+    const {worker} = await (workerPromise ||= makeWorker());
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    $('status').textContent = 'Reading, pass 1 of 3…';
+    let best = await read(worker, preprocess(img), '3'); // PSM_AUTO
+    const cleaned = cleanForOcr(img);
+    const texts = [best];
+    let pass = 2;
+    for (const mode of ['3', '11']) { // AUTO, SPARSE_TEXT
+      $('status').textContent = `Reading, pass ${pass++} of 3…`;
+      const t = await read(worker, cleaned, mode);
+      texts.push(t);
+      if (quality(t) > quality(best) && (!emailRe.test(best) || emailRe.test(t))) best = t;
+    }
+    $('out').textContent = best || 'No text found. Try a closer, brighter photo.';
+    showCard(best, texts);
+    $('status').textContent = `Done in ${((Date.now() - start) / 1000).toFixed(1)} s.`;
+  } catch (err) {
+    workerPromise = null;
+    $('status').textContent = 'Could not read the photo. Check that all the files were uploaded. ' + (err.message || err);
+  } finally {
+    URL.revokeObjectURL(url);
+    e.target.disabled = false;
+    e.target.value = '';
+  }
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js');
+  navigator.serviceWorker.ready.then(() => $('offline').textContent = 'Ready to use offline.');
+} else {
+  $('offline').textContent = 'This browser cannot save the app for offline use.';
+}
+</script>
+</body>
+</html>
