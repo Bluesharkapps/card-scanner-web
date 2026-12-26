@@ -59,7 +59,7 @@ main{margin-top:0}
 @keyframes shine{from{background-position:100% 0}to{background-position:0 0}}
 @media(prefers-reduced-motion:reduce){.sk i{animation:none}}
 header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}header img{grid-row:span 2;align-self:center}header h1{align-self:end}header p{margin:0}
-.panel:has(+#busy:not([hidden])) .scan{display:none}
+.panel:has(~#busy:not([hidden])) .scan{display:none}
 #edit{text-align:center}
 .stage{position:relative;overflow:hidden;touch-action:none;line-height:0}
 #crop{width:100%;height:auto}
@@ -73,6 +73,14 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 .turn{display:flex;gap:.6rem}
 #edit button,#again{background:none;color:var(--accent);border:1px solid var(--accent);margin-top:.6rem}
 #form{animation:appear .25s}@keyframes appear{from{opacity:0}}
+#hint{text-align:center}
+#hint .row{display:flex;justify-content:center;gap:1.8rem;align-items:flex-end;margin-top:.9rem}
+#hint small{color:var(--muted)}
+.ph{display:flex;align-items:center;justify-content:center;border:4px solid var(--ink);border-radius:14px;margin:0 auto .5rem}
+.ph i{border:2px solid var(--accent);border-radius:4px}
+.wide{width:130px;height:68px}.wide i{width:94px;height:52px}
+.tall{width:68px;height:130px}.tall i{width:52px;height:94px}
+#hint:has(+#busy:not([hidden])){display:none}
 </style>
 </head>
 <body>
@@ -81,6 +89,13 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 <div class="panel">
 <label class="scan"><i></i><i></i><i></i><i></i><span><b>📷 Scan a card</b>Fill the frame, avoid glare</span><input id="file" type="file" accept="image/*" aria-label="Scan a card"></label>
 <p id="status" role="status">Your photo is read on this device.</p>
+</div>
+<div id="hint" class="panel">
+<b>Match your phone to the card</b>
+<div class="row">
+<div><div class="ph wide"><i></i></div>Horizontal card<br><small>Phone sideways</small></div>
+<div><div class="ph tall"><i></i></div>Vertical card<br><small>Phone upright</small></div>
+</div>
 </div>
 <div id="busy" class="panel" hidden>
 <div class="shot"><img id="photo" alt="Your card"><svg aria-hidden="true"><rect class="track" x="0" y="0" width="100%" height="100%" rx="16"/><rect id="trace" pathLength="100" x="0" y="0" width="100%" height="100%" rx="16"/></svg></div>
@@ -100,7 +115,7 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 </form>
 <details><summary>Text read from the card</summary><pre id="out"></pre></details>
 <p id="offline">Preparing offline use. Stay online.</p>
-<footer>© 2026 Bluesharkapps · Version 1.3 · <a href="licenses.html">Open-source licenses</a> · <a href="https://icons8.com" target="_blank" rel="noopener">Icon by Icons8</a></footer>
+<footer>© 2026 Bluesharkapps · Version 1.4 · <a href="licenses.html">Open-source licenses</a> · <a href="https://icons8.com" target="_blank" rel="noopener">Icon by Icons8</a></footer>
 </main>
 <script src="tesseract.min.js"></script>
 <script src="libphonenumber-max.js"></script>
@@ -330,6 +345,7 @@ $('file').addEventListener('change', async e => {
     view.width = Math.round(img.naturalWidth * s);
     view.height = Math.round(img.naturalHeight * s);
     view.getContext('2d').drawImage(img, 0, 0, view.width, view.height);
+    $('hint').hidden = true;
     box = {l: 0, t: 0, r: 1, b: 1};
     drawBox();
     readCard(file); // read straight away; the picture can be tidied afterwards
