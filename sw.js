@@ -1,4 +1,4 @@
-const CACHE = 'cards-v8'; // change the number after you update any file
+const CACHE = 'cards-v12'; // change the number after you update any file
 const FILES = ['./', 'index.html', 'licenses.html', 'parser.js', 'manifest.json', 'icon.png', 'eng.traineddata',
   'tesseract.min.js', 'worker.min.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-lstm.wasm.js', 'libphonenumber-max.js'];
 self.addEventListener('install', e => e.waitUntil(
