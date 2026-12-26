@@ -81,6 +81,9 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 .wide{width:130px;height:68px}.wide i{width:94px;height:52px}
 .tall{width:68px;height:130px}.tall i{width:52px;height:94px}
 #hint:has(+#busy:not([hidden])){display:none}
+.stage{padding:16px}.inner{position:relative}
+.tilt{display:block;margin-top:.8rem}
+#angle{display:block;width:100%;height:36px;margin:0;accent-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -104,8 +107,9 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 <form id="form" hidden>
 <div id="fields"></div>
 <div id="edit">
-<p>Card picture: rotate if needed, then drag the dots on the corners or sides.</p>
-<div class="stage"><canvas id="crop"></canvas><div id="box"><i data-e="lt"></i><i data-e="rt"></i><i data-e="lb"></i><i data-e="rb"></i><i data-e="t"></i><i data-e="b"></i><i data-e="l"></i><i data-e="r"></i></div></div>
+<p>Card picture: rotate and straighten if needed, then drag the dots on the corners or sides.</p>
+<div class="stage"><div class="inner"><canvas id="crop"></canvas><div id="box"><i data-e="lt"></i><i data-e="rt"></i><i data-e="lb"></i><i data-e="rb"></i><i data-e="t"></i><i data-e="b"></i><i data-e="l"></i><i data-e="r"></i></div></div></div>
+<label class="tilt">Straighten: <b id="deg">0°</b><input type="range" id="angle" min="-20" max="20" step="0.5" value="0"></label>
 <div class="turn"><button type="button" id="ccw">↺ Anticlockwise</button><button type="button" id="cw">↻ Clockwise</button></div>
 <button type="button" id="read">Read again with this crop</button>
 </div>
@@ -115,7 +119,7 @@ header{display:grid;grid-template-columns:auto 1fr;column-gap:.9rem;row-gap:0}he
 </form>
 <details><summary>Text read from the card</summary><pre id="out"></pre></details>
 <p id="offline">Preparing offline use. Stay online.</p>
-<footer>© 2026 Bluesharkapps · Version 1.4 · <a href="licenses.html">Open-source licenses</a> · <a href="https://icons8.com" target="_blank" rel="noopener">Icon by Icons8</a></footer>
+<footer>© 2026 Bluesharkapps · Version 1.5 · <a href="licenses.html">Open-source licenses</a> · <a href="https://icons8.com" target="_blank" rel="noopener">Icon by Icons8</a></footer>
 </main>
 <script src="tesseract.min.js"></script>
 <script src="libphonenumber-max.js"></script>
@@ -326,6 +330,24 @@ async function readCard(file) {
 // ---- rotate and crop before reading ----
 let box; // crop edges as fractions of the picture: left, top, right, bottom
 const view = $('crop');
+const base = document.createElement('canvas'); // the photo before straightening
+function copy(from, to) {
+  to.width = from.width; to.height = from.height;
+  to.getContext('2d').drawImage(from, 0, 0);
+}
+// draw the photo into the view at the slider's angle
+function paint() {
+  const deg = Number($('angle').value);
+  $('deg').textContent = deg + '°';
+  view.width = base.width; view.height = base.height;
+  const g = view.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, view.width, view.height);
+  g.translate(view.width / 2, view.height / 2);
+  g.rotate(deg * Math.PI / 180);
+  g.drawImage(base, -base.width / 2, -base.height / 2);
+}
+$('angle').addEventListener('input', paint);
 function drawBox() {
   Object.assign($('box').style, {left: box.l*100 + '%', top: box.t*100 + '%',
     width: (box.r - box.l)*100 + '%', height: (box.b - box.t)*100 + '%'});
@@ -346,6 +368,9 @@ $('file').addEventListener('change', async e => {
     view.height = Math.round(img.naturalHeight * s);
     view.getContext('2d').drawImage(img, 0, 0, view.width, view.height);
     $('hint').hidden = true;
+    copy(view, base);
+    $('angle').value = 0;
+    $('deg').textContent = '0°';
     box = {l: 0, t: 0, r: 1, b: 1};
     drawBox();
     readCard(file); // read straight away; the picture can be tidied afterwards
@@ -358,13 +383,13 @@ $('file').addEventListener('change', async e => {
 
 function rotate(dir) { // 1 = clockwise, -1 = anticlockwise
   const c = document.createElement('canvas');
-  c.width = view.height; c.height = view.width;
+  c.width = base.height; c.height = base.width;
   const g = c.getContext('2d');
   g.translate(c.width / 2, c.height / 2);
   g.rotate(dir * Math.PI / 2);
-  g.drawImage(view, -view.width / 2, -view.height / 2);
-  view.width = c.width; view.height = c.height;
-  view.getContext('2d').drawImage(c, 0, 0);
+  g.drawImage(view, -base.width / 2, -base.height / 2);
+  copy(c, base);
+  paint();
   resetBox();
 }
 $('cw').addEventListener('click', () => rotate(1));
